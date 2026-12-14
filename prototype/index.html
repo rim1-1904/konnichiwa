@@ -23,6 +23,11 @@
     .progress-stat { padding: 12px 14px; border-radius: 14px; background: var(--card); }
     .progress-value { display: block; color: var(--accent); font-size: 1.7rem; font-weight: 800; }
     .progress-label { color: var(--muted); font-size: .9rem; }
+    .weekly-progress { margin-top: 16px; }
+    .weekly-progress-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: .92rem; }
+    .weekly-progress-heading strong { color: var(--accent); }
+    .weekly-progress-track { height: 9px; overflow: hidden; border-radius: 999px; background: #d7e5dc; }
+    .weekly-progress-fill { display: block; width: 0; height: 100%; border-radius: inherit; background: var(--accent); transition: width .2s ease; }
     .progress-note { margin: 12px 0 0; color: var(--muted); font-size: .85rem; line-height: 1.5; }
     .topline { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: center; margin-bottom: 20px; color: var(--muted); font-size: .9rem; }
     .scene { padding: 6px 11px; border-radius: 999px; background: #e8f1ec; color: var(--accent); font-weight: 700; }
@@ -72,6 +77,16 @@
       <div class="progress-stats" aria-live="polite">
         <div class="progress-stat"><span class="progress-value" id="today-answered">0</span><span class="progress-label">已答題</span></div>
         <div class="progress-stat"><span class="progress-value" id="today-correct">0</span><span class="progress-label">答對題</span></div>
+      </div>
+      <div class="weekly-progress">
+        <div class="weekly-progress-heading">
+          <span>本週練習日（目標 4–5 天）</span>
+          <strong id="week-days">0 天</strong>
+        </div>
+        <div class="weekly-progress-track" id="week-progress" role="progressbar" aria-label="本週練習日" aria-valuemin="0" aria-valuemax="5" aria-valuenow="0" aria-valuetext="0 天，本週目標 4 至 5 天">
+          <span class="weekly-progress-fill" id="week-progress-fill"></span>
+        </div>
+        <p class="progress-note" id="week-goal-message" aria-live="polite"></p>
       </div>
       <p class="progress-note" id="progress-note"></p>
     </section>
@@ -155,13 +170,17 @@
     const todayDateElement = document.getElementById("today-date");
     const todayAnsweredElement = document.getElementById("today-answered");
     const todayCorrectElement = document.getElementById("today-correct");
+    const weekDaysElement = document.getElementById("week-days");
+    const weekProgressElement = document.getElementById("week-progress");
+    const weekProgressFill = document.getElementById("week-progress-fill");
+    const weekGoalMessage = document.getElementById("week-goal-message");
     const progressNote = document.getElementById("progress-note");
     let progressStorageAvailable = true;
     let progressDateKey = getLocalDateKey();
     let dailyProgress = loadDailyProgress(progressDateKey);
 
-    function getLocalDateKey() {
-      const now = new Date();
+    function getLocalDateKey(date = new Date()) {
+      const now = date;
       const month = String(now.getMonth() + 1).padStart(2, "0");
       const day = String(now.getDate()).padStart(2, "0");
       return `${now.getFullYear()}-${month}-${day}`;
@@ -182,12 +201,50 @@
       }
     }
 
+    function getPracticeDaysThisWeek() {
+      const now = new Date();
+      const daysSinceMonday = (now.getDay() + 6) % 7;
+      const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysSinceMonday);
+      let practicedDays = 0;
+
+      for (let offset = 0; offset < 7; offset += 1) {
+        const date = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + offset);
+        const dateKey = getLocalDateKey(date);
+        let answeredCount = 0;
+        if (dateKey === progressDateKey) {
+          answeredCount = dailyProgress.answered;
+        } else {
+          try {
+            const saved = JSON.parse(window.localStorage.getItem(`konnichiwa-progress-${dateKey}`) || "{}");
+            const savedCount = Number(saved?.answered);
+            answeredCount = Number.isFinite(savedCount) ? Math.max(0, Math.floor(savedCount)) : 0;
+          } catch {
+            progressStorageAvailable = false;
+          }
+        }
+        if (answeredCount > 0) practicedDays += 1;
+      }
+      return practicedDays;
+    }
+
     function renderDailyProgress() {
       todayDateElement.textContent = progressDateKey;
       todayAnsweredElement.textContent = String(dailyProgress.answered);
       todayCorrectElement.textContent = String(dailyProgress.correct);
+      const practicedDays = getPracticeDaysThisWeek();
+      weekDaysElement.textContent = `${practicedDays} 天`;
+      weekProgressElement.setAttribute("aria-valuenow", String(Math.min(practicedDays, 5)));
+      weekProgressElement.setAttribute("aria-valuetext", `${practicedDays} 天，本週目標 4 至 5 天`);
+      weekProgressFill.style.width = `${Math.min(practicedDays / 5, 1) * 100}%`;
+      weekGoalMessage.textContent = practicedDays < 4
+        ? `再練 ${4 - practicedDays} 天，就達成本週最低目標 4 天。`
+        : practicedDays < 5
+          ? "已達本週最低目標 4 天；再練 1 天就達到 5 天。"
+          : practicedDays === 5
+            ? "本週 4–5 天目標已達成。"
+            : `本週已練 ${practicedDays} 天，已超過目標。`;
       progressNote.textContent = progressStorageAvailable
-        ? "進度只保存在這台瀏覽器，每天分開計算。"
+        ? "週一至週日計算；當天答完至少一題就算練習一天。進度只保存在這台瀏覽器。"
         : "瀏覽器目前無法保存進度；重新開啟頁面後會從 0 開始。";
     }
 
@@ -207,6 +264,13 @@
       }
       renderDailyProgress();
     }
+
+    window.addEventListener("storage", event => {
+      if (event.key === `konnichiwa-progress-${progressDateKey}`) {
+        dailyProgress = loadDailyProgress(progressDateKey);
+        renderDailyProgress();
+      }
+    });
 
     function renderQuestion() {
       const question = questions[currentIndex];
